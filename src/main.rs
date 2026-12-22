@@ -9,6 +9,11 @@
 //!
 //!     cargo run -p neo-settings
 //!     cargo run -p neo-settings -- --snapshot target/snapshots
+//!
+//! It is a reactive app. What the pages show and edit is one value, changed
+//! in place by each message, since most changes write a settings file or
+//! ask the system as they are made; the timers each page follows are a
+//! behavior of the page shown, and what was changed is said as it happens.
 
 // Release builds on Windows open no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -17,11 +22,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use neo::prelude::*;
-use neo::{Image, KeyEvent, Point, Proxy, Rect, Size};
+use neo::frp::{Behavior, Event, Mut};
+use neo::{Image, Inputs, Outputs, Point, Proxy, Reactive, Rect, Size};
 use neo_desktop::fs::human_bytes_binary;
 use neo_desktop::pointing::{self, Scrolling};
 use neo_desktop::tiling::{self, Layout, Mode, NewWindow, Windowing};
 use neo_desktop::control::{Args, Commands, Control};
+use neo_desktop::reactive::POLL;
 use neo_desktop::ui::{nav_item, notice, section, setting, split};
 use neo_desktop::{Appearance, Desktop, SchemePref};
 use serde_json::json;
@@ -129,10 +136,10 @@ impl Picker {
     }
 }
 
+/// What the pages show and edit. Settings keeps the desktop's appearance
+/// itself, as it is what it changes.
 struct Settings {
     desktop: Desktop,
-    /// Its commands, and the keys, rules and hooks of the settings files.
-    control: Control<Msg>,
     page: Page,
     about: About,
     error: Option<String>,
@@ -182,6 +189,9 @@ struct Settings {
     /// Whether the Windows page follows what NeoShell is doing. Not in a
     /// picture of the page, which is of what it was given to show.
     follows: bool,
+    /// What happened, to be said for `neo watch` and hooks: each event's
+    /// name and fields, taken once said.
+    said: Vec<(&'static str, serde_json::Value)>,
 }
 
 #[derive(Clone, Debug)]
@@ -196,7 +206,6 @@ enum Msg {
     TextScale(f32),
     ReduceMotion(bool),
     NotificationSeconds(f32),
-    Poll,
     /// The Settings entry and panel every Neo app has.
     Desktop(neo_desktop::DesktopMsg),
     /// The preview controls do nothing.
@@ -355,7 +364,6 @@ impl Settings {
     fn new() -> Self {
         Self {
             desktop: Desktop::load(),
-            control: Control::new(commands()),
             page: Page::Appearance,
             about: About::gather(),
             error: None,
@@ -383,7 +391,13 @@ impl Settings {
             has_trackpad: cfg!(test) || pointing::has_trackpad(),
             scroller: None,
             follows: !cfg!(test),
+            said: vec![],
         }
+    }
+
+    /// Says that `name` happened, with `fields`.
+    fn say(&mut self, name: &'static str, fields: serde_json::Value) {
+        self.said.push((name, fields));
     }
 
     /// Looks up what a page shows, on coming to it: these are things that
@@ -522,7 +536,7 @@ impl Settings {
         self.error = self.windowing.save().err().map(|e| format!("Could not save {}: {e}", Windowing::path().display()));
         if self.windowing != before && self.error.is_none() {
             let mode = if self.windowing.mode == Mode::Floating { "floating" } else { "tiling" };
-            self.control.emit("windows-changed", json!({ "mode": mode, "layout": self.windowing.layout.id() }));
+            self.say("windows-changed", json!({ "mode": mode, "layout": self.windowing.layout.id() }));
         }
     }
 
@@ -532,43 +546,21 @@ impl Settings {
         let changed = a != self.desktop.appearance;
         self.error = self.desktop.save(a).err().map(|e| format!("Could not save {}: {e}", Appearance::path().display()));
         if changed && self.error.is_none() {
-            self.control.emit("appearance-changed", json!({ "scheme": scheme_name(a.scheme), "accent": accent_name(a.accent) }));
+            self.say("appearance-changed", json!({ "scheme": scheme_name(a.scheme), "accent": accent_name(a.accent) }));
         }
     }
 }
 
-impl App for Settings {
-    type Message = Msg;
-
-    fn title(&self) -> String {
-        "Settings".into()
-    }
-
-    fn window(&self) -> WindowSettings {
-        WindowSettings { size: Size::new(920.0, 640.0), min_size: Some(Size::new(720.0, 480.0)), app_id: Some("org.neo.Settings".into()), ..Default::default() }
-    }
-
-    fn app_menu(&self) -> Vec<MenuEntry<Msg>> {
-        self.desktop.app_menu(Msg::Desktop)
-    }
-
-    fn theme(&self, system: Scheme) -> Theme {
-        self.desktop.theme(system)
-    }
-
+impl Settings {
     fn start(&mut self, proxy: Proxy<Msg>) {
-        self.control.start(proxy.clone());
         self.proxy = Some(proxy);
         // The page it opens on has things to look up too.
         self.arrive();
     }
 
-    fn on_key(&self, k: &KeyEvent) -> Option<Msg> {
-        self.control.on_key(k, None)
-    }
-
-    fn subscriptions(&self) -> Vec<Subscription<Msg>> {
-        let mut subs = vec![Desktop::subscription(Msg::Poll)];
+    /// The timers the page shown follows.
+    fn ticks(&self) -> Vec<Subscription<Msg>> {
+        let mut subs = vec![];
         // While the Sound page shows, it follows the volume keys and devices coming and going.
         if self.page == Page::Sound {
             subs.push(Subscription::every(SOUND_EVERY, Msg::SoundTick));
@@ -589,11 +581,11 @@ impl App for Settings {
                 self.page = p;
                 self.error = None;
                 self.arrive();
-                self.control.emit("page", json!({ "page": p.name().to_lowercase() }));
+                self.say("page", json!({ "page": p.name().to_lowercase() }));
             }
             Msg::Wallpaper(path) => match self.set_wallpaper(&path) {
                 Ok(()) => {
-                    self.control.emit("wallpaper-changed", json!({ "path": std::path::absolute(&path).unwrap_or_else(|_| path.clone()).to_string_lossy() }));
+                    self.say("wallpaper-changed", json!({ "path": std::path::absolute(&path).unwrap_or_else(|_| path.clone()).to_string_lossy() }));
                     (self.wallpaper, self.error) = (Some(path), None);
                 }
                 Err(e) => self.error = Some(e),
@@ -859,23 +851,91 @@ impl App for Settings {
             Msg::Desktop(m) => {
                 self.desktop.update(m);
             }
-            Msg::Poll => {
-                self.desktop.poll();
-                if self.control.poll()
-                    && let Some(first) = self.control.problems().first()
-                {
-                    self.error = Some(first.clone());
-                }
-                // A key or a hook named a command that could not be run.
-                if let Some(why) = self.control.take_failure() {
-                    self.error = Some(why);
-                }
-            }
+        }
+    }
+
+    /// The settings files have been looked at: the appearance is read
+    /// again if another app changed it, and a mistake in them, or a
+    /// command a key or a hook named that could not be run, is shown.
+    fn poll(&mut self, problem: Option<String>, failure: Option<String>) {
+        self.desktop.poll();
+        if let Some(why) = failure.or(problem) {
+            self.error = Some(why);
         }
     }
 
     fn view(&self) -> Element<Msg> {
         self.desktop.with_settings(self.content(), "This Window", Msg::Desktop, vec![])
+    }
+}
+
+/// Settings as it starts.
+struct SettingsApp(Settings);
+
+/// What a running Settings holds, for tests to look at.
+#[cfg_attr(not(test), allow(dead_code))]
+struct Running {
+    settings: Mut<Settings>,
+    control: Mut<Control<Msg>>,
+}
+
+impl Reactive for SettingsApp {
+    type Message = Msg;
+    type Handle = Running;
+
+    fn build(self, io: Inputs<Msg>) -> (Outputs<Msg>, Running) {
+        // The commands, keys, rules and hooks of the settings files, read
+        // again when they change.
+        let poll = Event::every(POLL);
+        let control = Mut::new(Control::new(commands()));
+        control.on(&io.started, |c, proxy| {
+            c.start(proxy);
+            false
+        });
+        control.on(&poll, |c, ()| c.poll());
+
+        // What the pages show and edit, changed by each message and by the
+        // files being looked at; what happened is said as it changes.
+        let settings = Mut::new(self.0);
+        let c = control.clone();
+        let say = move |s: &mut Settings| {
+            for (name, fields) in s.said.drain(..) {
+                c.with(|c| c.emit(name, fields));
+            }
+        };
+        let said = say.clone();
+        settings.on(&io.started, |s, proxy| {
+            s.start(proxy);
+            true
+        });
+        settings.on(&io.ui, move |s, m| {
+            s.update(m);
+            said(s);
+            true
+        });
+        // Once the files have been read: what they say wrong is known then.
+        let c = control.clone();
+        let seen = std::cell::Cell::new(control.version());
+        settings.on(&poll.delay(), move |s, ()| {
+            let version = c.version();
+            let changed = seen.replace(version) != version;
+            let problem = c.with(|c| if changed { c.problems().first().cloned() } else { None });
+            s.poll(problem, c.with(|c| c.take_failure()));
+            say(s);
+            true
+        });
+
+        let mut out = Outputs::new(settings.map(|s| s.view()));
+        out.title = Behavior::constant("Settings".into());
+        out.window = WindowSettings { size: Size::new(920.0, 640.0), min_size: Some(Size::new(720.0, 480.0)), app_id: Some("org.neo.Settings".into()), ..Default::default() };
+        // The Sound, Trackpad, Mouse, Windows and Accessibility pages each
+        // follow the system while they show, and only then.
+        out.subscriptions = settings.map(|s| s.ticks());
+        let keys = control.clone();
+        out.on_key = Box::new(move |k| keys.with(|c| c.on_key(k, None)));
+        out.app_menu = settings.map(|s| s.desktop.app_menu(Msg::Desktop));
+        neo::themed(&mut out, &settings.map_with(&neo::system_scheme(&io.scheme), |s, scheme| s.desktop.theme(scheme)));
+        (out, Running { settings, control })
     }
 }
 
@@ -1344,14 +1404,18 @@ fn main() {
         snapshots(std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| "target/snapshots".into())));
         return;
     }
-    if let Err(e) = neo::run(Settings::new()) {
+    if let Err(e) = neo::run_reactive(SettingsApp(Settings::new())) {
         eprintln!("neo-settings: {e}");
         std::process::exit(1);
     }
 }
 
+/// Settings running headlessly, with `settings` as it starts.
+fn harness(settings: Settings) -> neo::testing::ReactiveHarness<SettingsApp> {
+    neo::testing::reactive(SettingsApp(settings), Size::new(920.0, 640.0)).expect("GPU")
+}
+
 fn snapshots(dir: std::path::PathBuf) {
-    use neo::testing::Harness;
     std::fs::create_dir_all(&dir).expect("create snapshot dir");
     for (name, page, scheme) in [
         ("settings-appearance", Page::Appearance, SchemePref::Light),
@@ -1389,7 +1453,7 @@ fn snapshots(dir: std::path::PathBuf) {
                 app.thumbs.insert(path, Image::new(w, h, rgba));
             }
         }
-        let mut h = Harness::new(app, Size::new(920.0, 640.0)).expect("GPU");
+        let mut h = harness(app);
         let path = dir.join(format!("{name}.png"));
         h.save_png(&path, 1.0).expect("write png");
         println!("wrote {}", path.display());
@@ -1399,6 +1463,24 @@ fn snapshots(dir: std::path::PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Takes what the pages show back out of a running Settings.
+    fn take(h: &neo::testing::ReactiveHarness<SettingsApp>) -> Settings {
+        h.app().handle().settings.with_mut(|s| std::mem::replace(s, Settings::new()))
+    }
+
+    /// Sends a message, and draws what comes of it.
+    fn show(h: &mut neo::testing::ReactiveHarness<SettingsApp>, m: Msg) {
+        h.app_mut().send(m);
+        redraw(h);
+    }
+
+    /// Draws what Settings shows now, as the window does once told it has
+    /// changed; what the page's threads have answered meanwhile waits.
+    fn redraw(h: &mut neo::testing::ReactiveHarness<SettingsApp>) {
+        h.event(neo::Event::WindowFocus(true));
+        h.render(1.0);
+    }
 
     #[test]
     fn every_command_is_a_message() {
@@ -1453,17 +1535,17 @@ mod tests {
         settings.update(Msg::Sampled(Some(Color::hex(0xFF2D95))));
         assert_eq!((settings.desktop.appearance.accent, settings.picker.as_ref().unwrap().code.as_str()), (Accent::from_color(Color::hex(0xFF2D95)), "#FF2D95"));
         // It draws, and dragging in the plane of shades picks one.
-        let mut h = neo::testing::Harness::new(settings, Size::new(920.0, 640.0)).unwrap();
+        let mut h = harness(settings);
         h.render(1.0);
-        let before = h.app().picker.as_ref().unwrap().hsv;
+        let before = h.app().handle().settings.with(|s| s.picker.as_ref().unwrap().hsv);
         let plane = (0..60).map(|i| neo::Point::new(300.0, 120.0 + i as f32 * 8.0)).find(|p| {
             h.move_to(*p);
             h.cursor() == neo::CursorIcon::Crosshair
         });
         h.click(plane.expect("the plane of shades is on the page"));
-        let after = h.app().picker.as_ref().unwrap().hsv;
+        let after = h.app().handle().settings.with(|s| s.picker.as_ref().unwrap().hsv);
         assert!(after != before && after.h == before.h, "a shade of the same hue: {before:?} then {after:?}");
-        let mut settings = std::mem::replace(h.app_mut(), Settings::new());
+        let mut settings = take(&h);
         // A preset puts the picker away.
         settings.update(Msg::Accent(Accent::Teal));
         assert!(settings.picker.is_none() && settings.desktop.appearance.accent == Accent::Teal);
@@ -1471,18 +1553,16 @@ mod tests {
         other.poll();
 
         // Every page draws, with whatever this computer has or has not.
-        use neo::testing::Harness;
-        let mut h = Harness::new(settings, Size::new(920.0, 640.0)).unwrap();
+        let mut h = harness(settings);
         for page in Page::ALL {
-            h.app_mut().update(Msg::Page(page));
-            h.render(1.0);
+            show(&mut h, Msg::Page(page));
         }
-        let mut settings = std::mem::replace(h.app_mut(), Settings::new());
+        let mut settings = take(&h);
         assert_eq!(Page::ALL.len(), 13);
 
         // The trackpad and the mouse: the one follows the fingers and the other does not, until set otherwise.
         settings.update(Msg::Page(Page::Trackpad));
-        assert_eq!((settings.scrolling, settings.subscriptions().len()), (Scrolling { trackpad_reversed: true, mouse_reversed: false }, 2));
+        assert_eq!((settings.scrolling, settings.ticks().len()), (Scrolling { trackpad_reversed: true, mouse_reversed: false }, 1));
         settings.update(Msg::TrackpadReversed(false));
         settings.update(Msg::Page(Page::Mouse));
         settings.update(Msg::MouseReversed(true));
@@ -1497,15 +1577,15 @@ mod tests {
         settings.update(Msg::MouseReversed(false));
         settings.windows_changed = None;
         // With no trackpad there is no page for one.
-        let mut h = Harness::new(settings, Size::new(920.0, 640.0)).unwrap();
+        let mut h = harness(settings);
         for (trackpad, scroller) in [(true, None), (false, Some((false, None))), (true, Some((true, Some(pointing::Status { needed: true, working: false })))), (true, Some((true, Some(pointing::Status { needed: true, working: true }))))] {
-            (h.app_mut().has_trackpad, h.app_mut().scroller) = (trackpad, scroller);
+            h.app().handle().settings.with_mut(|s| (s.has_trackpad, s.scroller) = (trackpad, scroller));
             for page in [Page::Trackpad, Page::Mouse] {
-                h.app_mut().page = page;
-                h.render(1.0);
+                h.app().handle().settings.with_mut(|s| s.page = page);
+                redraw(&mut h);
             }
         }
-        let mut settings = std::mem::replace(h.app_mut(), Settings::new());
+        let mut settings = take(&h);
         settings.has_trackpad = true;
 
         // Windows: floating until tiling is asked for, and what is set is kept for NeoShell to follow.
@@ -1529,7 +1609,7 @@ mod tests {
         settings.update(Msg::RemoveFloat(7));
         let set = Windowing { mode: Mode::Tiling, layout: Layout::MasterStack, ratio: 0.8, masters: 4, gap: 12.0, margin: 0.0, new_window: NewWindow::Master, floating: vec!["System Settings".into()] };
         assert_eq!((settings.windowing.clone(), Windowing::load(), settings.error.clone(), settings.float_name.as_str()), (set.clone(), set.clone(), None, ""), "kept within bounds, and written as it is changed");
-        assert_eq!(settings.subscriptions().len(), 2, "the page follows what NeoShell is doing");
+        assert_eq!(settings.ticks().len(), 1, "the page follows what NeoShell is doing");
         // What the tiling's keys change shows here, and so does how it is going.
         settings.update(Msg::SampleWindows(5.4));
         settings.update(Msg::Tiler(true, None, Windowing::default()));
@@ -1540,7 +1620,7 @@ mod tests {
         settings.update(Msg::OpenAccessibility);
         // Leave to move windows is asked for from Accessibility: NeoShell is left word to ask.
         settings.update(Msg::Page(Page::Accessibility));
-        assert_eq!(settings.subscriptions().len(), 2, "how it stands is followed there too");
+        assert_eq!(settings.ticks().len(), 1, "how it stands is followed there too");
         settings.update(Msg::Tiler(true, Some(tiling::Status { allowed: false, windows: 0, possible: true }), set.clone()));
         settings.update(Msg::AllowControl);
         assert_eq!((tiling::ask_path().exists(), settings.error.clone()), (true, None));
@@ -1548,21 +1628,20 @@ mod tests {
         settings.update(Msg::Page(Page::Windows));
         settings.windows_changed = None;
         settings.update(Msg::Tiler(true, Some(tiling::Status { allowed: false, windows: 0, possible: true }), Windowing { layout: Layout::Columns, ..set.clone() }));
-        let mut h = Harness::new(settings, Size::new(920.0, 640.0)).unwrap();
+        let mut h = harness(settings);
         for (running, status) in [(false, None), (true, None), (true, Some(tiling::Status { allowed: false, windows: 0, possible: true })), (true, Some(tiling::Status { allowed: true, windows: 4, possible: true }))] {
-            h.app_mut().tiler = Some((running, status));
+            h.app().handle().settings.with_mut(|s| s.tiler = Some((running, status)));
             for layout in Layout::ALL {
-                h.app_mut().update(Msg::WindowLayout(layout));
-                h.render(1.0);
+                show(&mut h, Msg::WindowLayout(layout));
             }
         }
-        let mut settings = std::mem::replace(h.app_mut(), Settings::new());
+        let mut settings = take(&h);
         // Turned off, an answer that comes late from another page is not taken.
         settings.update(Msg::WindowMode(Mode::Floating));
         assert_eq!((settings.tiler.clone(), Windowing::load().mode), (None, Mode::Floating));
         settings.update(Msg::Page(Page::About));
         settings.update(Msg::Tiler(true, None, set));
-        assert_eq!((settings.windowing.mode, settings.subscriptions().len()), (Mode::Floating, 1));
+        assert_eq!((settings.windowing.mode, settings.ticks().len()), (Mode::Floating, 0));
 
         // The desktop picture: one chosen is the one shown as set.
         settings.update(Msg::Page(Page::Appearance));
@@ -1592,7 +1671,7 @@ mod tests {
         settings.levels = Some(sound::Levels { output: 0.4, muted: false, input: Some(0.5) });
         settings.update(Msg::Page(Page::Sound));
         settings.sound_changed = None;
-        assert_eq!(settings.subscriptions().len(), 2, "the page asks again and again while it shows");
+        assert_eq!(settings.ticks().len(), 1, "the page asks again and again while it shows");
         settings.update(Msg::Levels(Some(sound::Levels { output: 0.7, muted: false, input: Some(0.5) }), vec![]));
         assert_eq!(settings.levels.map(|l| l.output), Some(0.7));
         settings.update(Msg::Volume(0.2));
@@ -1603,7 +1682,7 @@ mod tests {
         assert_eq!(settings.levels, Some(sound::Levels { output: 0.25, muted: true, input: None }));
         // Away from the page nothing is asked, and an answer that comes late is not taken.
         settings.update(Msg::Page(Page::About));
-        assert_eq!(settings.subscriptions().len(), 1);
+        assert_eq!(settings.ticks().len(), 0);
         settings.update(Msg::Levels(None, vec![]));
         assert!(settings.levels.is_some());
 
@@ -1613,10 +1692,10 @@ mod tests {
         settings.levels = Some(sound::Levels { output: 0.4, muted: false, input: Some(0.5) });
         settings.update(Msg::ChooseDevice(false, Rect::new(500.0, 200.0, 260.0, 32.0)));
         assert_eq!(settings.choosing, Some((false, Point::new(500.0, 236.0))));
-        let mut h = Harness::new(settings, Size::new(920.0, 640.0)).unwrap();
+        let mut h = harness(settings);
         h.render(1.0);
         h.key(neo::Key::Escape, neo::Modifiers::default());
-        let mut settings = std::mem::replace(h.app_mut(), Settings::new());
+        let mut settings = take(&h);
         assert_eq!(settings.choosing, None, "Escape closes the list");
         settings.update(Msg::PickDevice(2, false));
         settings.update(Msg::PickDevice(4, true));
@@ -1657,12 +1736,28 @@ mod tests {
         assert_eq!(settings.tried.as_ref().map(|t| t.0), Some(Tone::Good), "kept until the page is come to again");
         settings.update(Msg::Page(Page::Notifications));
         assert_eq!(settings.tried, None);
-        let mut h = Harness::new(settings, Size::new(920.0, 640.0)).unwrap();
+        let mut h = harness(settings);
         for page in Page::ALL {
-            h.app_mut().update(Msg::Page(page));
-            h.render(1.0);
+            show(&mut h, Msg::Page(page));
         }
         drop(h);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_timers_follow_the_page_shown_and_going_to_one_is_said() {
+        use armature::App as _;
+        let mut h = harness(Settings::new());
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.app().handle().control.with(|c| c.watch(tx));
+        // The settings files' own timer, and nothing the Appearance page follows.
+        assert_eq!(h.app().subscriptions().len(), 1);
+        h.app_mut().send(Msg::Page(Page::Sound));
+        assert_eq!(h.app().subscriptions().len(), 2, "the Sound page follows the volume keys");
+        h.app_mut().send(Msg::Page(Page::About));
+        assert_eq!(h.app().subscriptions().len(), 1, "and stops once it is left");
+        let said: Vec<String> = rx.try_iter().collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].contains("\"settings.page\"") && said[0].contains("sound") && said[1].contains("about"), "{said:?}");
     }
 }
