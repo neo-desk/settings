@@ -18,6 +18,15 @@ serde_json = "1.0.151"
 # For a test to see the timers the running app asks for, as the window does.
 armature.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# What adapters there are, and their addresses; and Wi-Fi.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi", "Win32_Networking_WinSock"] }
+# The radios; Bluetooth: the devices paired with it. Sound: its devices
+# and how loud they are.
+windows = { version = "0.62", features = ["Devices_Bluetooth", "Devices_Enumeration", "Devices_Radios", "Foundation", "Foundation_Collections", "Win32_Devices_FunctionDiscovery", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
+windows-core = "0.62"
+windows-collections = "0.3"
+
 [build-dependencies]
 cc = "1"
 
@@ -35,10 +44,10 @@ repository = "https://github.com/neo-desk/settings"
 # once the toolkit has one).
 # To work on both side by side, see `.cargo/local.toml.example`.
 [workspace.dependencies]
-neo = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "732887598df1815bde5330ab9feac4ed6a2010a1" }
-armature-render = { git = "https://github.com/mcdearman/armature", rev = "c193346cdc9c9d09876d70d1d74e4e552c59282d" }
-armature = { git = "https://github.com/mcdearman/armature", rev = "c193346cdc9c9d09876d70d1d74e4e552c59282d" }
+neo = { git = "https://github.com/neo-desk/toolkit", rev = "95889b144ed4d70f99a306901b117681be7c658a" }
+neo-theme = { git = "https://github.com/neo-desk/toolkit", rev = "95889b144ed4d70f99a306901b117681be7c658a" }
+neo-desktop = { git = "https://github.com/neo-desk/toolkit", rev = "95889b144ed4d70f99a306901b117681be7c658a" }
+neo-term = { git = "https://github.com/neo-desk/toolkit", rev = "95889b144ed4d70f99a306901b117681be7c658a" }
+neo-xtask = { git = "https://github.com/neo-desk/toolkit", rev = "95889b144ed4d70f99a306901b117681be7c658a" }
+armature-render = { git = "https://github.com/mcdearman/armature", rev = "cc80a9312b07987769dd04c2e63617902f33be00" }
+armature = { git = "https://github.com/mcdearman/armature", rev = "cc80a9312b07987769dd04c2e63617902f33be00" }
