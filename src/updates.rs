@@ -9,7 +9,7 @@ use neo_desktop::AppPrefs;
 use neo_desktop::update::Channel;
 
 /// An app that updates itself: its program's name, and the name it is shown by.
-pub const APPS: [(&str, &str); 13] = [
+pub const APPS: &[(&str, &str)] = &[
     ("neo-files", "Files"),
     ("neo-terminal", "NeoTerm"),
     ("neo-settings", "Settings"),
@@ -23,6 +23,9 @@ pub const APPS: [(&str, &str); 13] = [
     ("neo-disk", "NeoDisk"),
     ("neo-apollo", "Apollo"),
     ("neo-code", "NeoCode"),
+    // The bar along the top of Neo's own desktop, which is Linux.
+    #[cfg(target_os = "linux")]
+    ("neo-bar", "NeoBar"),
 ];
 
 /// Each app's channel, in the order of [`APPS`].
@@ -49,6 +52,7 @@ mod tests {
         bins.sort();
         bins.dedup();
         assert_eq!(bins.len(), APPS.len());
+        assert_eq!(bins.contains(&"neo-bar"), cfg!(target_os = "linux"), "NeoBar is for Neo's own desktop alone");
         assert!(set(APPS.len(), Channel::Nightly).is_err());
     }
 }
