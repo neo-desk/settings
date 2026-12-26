@@ -20,7 +20,7 @@ pub struct Item {
 
 pub const ITEMS: [Item; 4] = [
     Item { id: "org.neo.Launcher", name: "Launcher", program: "neo-launcher", bundle: "Launcher", args: &["--hidden"], what: "The shortcuts that bring up the app search and the Ask Apollo bar." },
-    Item { id: "org.neo.Shell", name: "NeoShell", program: "neo-shell", bundle: "NeoShell", args: &[], what: "Notifications from Neo's apps, and reminders of them." },
+    Item { id: "org.neo.Shell", name: "NeoShell", program: "neo-shell", bundle: "NeoShell", args: &[], what: "Notifications, and reminders of them." },
     Item { id: "org.neo.Recorder", name: "NeoCap", program: "neo-recorder", bundle: "NeoCap", args: &["--hidden"], what: "The shortcuts that take a screenshot and record the screen." },
     Item { id: "org.neo.Apollo", name: "Apollo", program: "neo-apollo", bundle: "Apollo", args: &["--hidden"], what: "Apollo waiting in the menu bar, ready to answer at once, and reading what changes." },
 ];
