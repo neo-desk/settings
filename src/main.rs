@@ -1830,6 +1830,13 @@ mod tests {
         h.render(1.0);
     }
 
+    /// NeoToolbox's Restart button runs this. Nothing holds it: each
+    /// setting is saved as it is changed, so a restart loses none.
+    #[test]
+    fn can_be_restarted_from_neo_toolbox() {
+        assert!(commands().commands().any(|c| c.name == "settings.updates.restart"));
+    }
+
     #[test]
     fn every_command_is_a_message() {
         use neo_desktop::control::Invocation;
