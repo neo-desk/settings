@@ -28,7 +28,7 @@ use neo_desktop::capture_keys;
 use neo_desktop::fs::human_bytes_binary;
 use neo_desktop::pointing::{self, Scrolling};
 use neo_desktop::tiling::{self, Layout, Mode, NewWindow, Scratchpad, Windowing};
-use neo_desktop::control::{Args, Commands, Control};
+use neo_desktop::control::{Args, Commands, Control, Effect, Reply};
 use neo_desktop::reactive::POLL;
 use neo_desktop::ui::{nav_item, notice, section, setting, split};
 use neo_desktop::{Appearance, Desktop, SchemePref};
@@ -329,37 +329,63 @@ enum Msg {
     /// Time to see how NeoShell is getting on with the scrolling, and what it found.
     ScrollTick,
     Scroller(bool, Option<pointing::Status>, Scrolling),
+    /// `settings.appearance`, answered with how Neo looks now.
+    Look(Reply),
+    /// `settings.page.current`, answered with the page shown.
+    Showing(Reply),
 }
 
 /// What Settings can be asked to do by name: from a key in its settings
 /// file, a hook, or `neo run settings.…`.
 fn commands() -> Commands<Msg> {
     Commands::new("neo-settings", "settings")
-        .with("page", "NAME", "Goes to the page called NAME: appearance, windows, sound, network, bluetooth, trackpad, mouse, notifications, startup, shortcuts, accessibility or about.", |a| Ok(Msg::Page(one_of(a, 0, &Page::ALL, |p| p.name())?)))
-        .with("scheme", "auto|light|dark", "Makes windows light, dark, or whatever the system prefers.", |a| Ok(Msg::Scheme(one_of(a, 0, &SchemePref::ALL, scheme_name)?)))
-        .with("accent", "royal|teal|coral|amber|#RRGGBB", "Makes the accent one of the four, or a colour of one's own by its code.", |a| {
+        .with("page", "name: appearance|windows|sound|network|bluetooth|trackpad|mouse|notifications|startup|updates|shortcuts|accessibility|about", "Goes to the page called NAME: appearance, windows, sound, network, bluetooth, trackpad, mouse, notifications, startup, updates, shortcuts, accessibility or about.", |a| Ok(Msg::Page(one_of(a, 0, &Page::ALL, |p| p.name())?)))
+        .effect(Effect::Change)
+        .query("page.current", "", "appearance|windows|sound|network|bluetooth|trackpad|mouse|notifications|startup|updates|shortcuts|accessibility|about", "The page Settings shows now.", |_, reply| Ok(Msg::Showing(reply)))
+        .effect(Effect::Read)
+        .with("scheme", "scheme: auto|light|dark", "Makes windows light, dark, or whatever the system prefers.", |a| Ok(Msg::Scheme(one_of(a, 0, &SchemePref::ALL, scheme_name)?)))
+        .effect(Effect::Change)
+        // Free text: one of the four names, or a colour's code.
+        .with("accent", "accent: text", "Makes the accent one of the four (royal, teal, coral, amber), or a colour of one's own by its code (#RRGGBB).", |a| {
             let named = a.text(0)?;
             let preset = Accent::PRESETS.into_iter().find(|p| accent_name(*p).eq_ignore_ascii_case(named.trim()));
             preset.or_else(|| color::parse_hex(&named).map(Accent::from_color)).map(Msg::Accent).ok_or_else(|| format!("settings.accent takes royal, teal, coral, amber or a colour's code such as #3f5bc4, not “{named}”"))
         })
+        .effect(Effect::Change)
         .add("accent.pick", "Opens the picker for an accent of one's own colour, or puts it away.", || Msg::PickAccent)
+        .effect(Effect::Change)
         .add("accent.sample", "Picks the accent off the screen.", || Msg::Sample)
-        .with("radius", "POINTS", "Sets how round the corners of things are.", |a| Ok(Msg::Radius(a.number(0)? as f32)))
-        .with("glass", "true|false", "Makes windows glass, or solid.", |a| Ok(Msg::Glass(a.flag(0)?)))
-        .with("text-scale", "SCALE", "Sets how large text is: 1 is the usual size, 1.15 large and 1.3 larger.", |a| Ok(Msg::TextScale(a.number(0)? as f32)))
-        .with("reduce-motion", "true|false", "Has things move less, or as usual.", |a| Ok(Msg::ReduceMotion(a.flag(0)?)))
-        .with("wallpaper", "PATH", "Puts the picture at PATH on the desktop.", |a| Ok(Msg::Wallpaper(a.path(0)?)))
+        .effect(Effect::Change)
+        .query("appearance", "", "{scheme: auto|light|dark, accent: text, radius: number, glass: bool, text_scale: number, reduce_motion: bool}", "How Neo looks now: the scheme, the accent (its name, or its code), how round corners are, whether windows are glass, how large text is and whether things move less.", |_, reply| Ok(Msg::Look(reply)))
+        .effect(Effect::Read)
+        .with("radius", "points: number", "Sets how round the corners of things are.", |a| Ok(Msg::Radius(a.number(0)? as f32)))
+        .effect(Effect::Change)
+        .with("glass", "glass: bool", "Makes windows glass, or solid.", |a| Ok(Msg::Glass(a.flag(0)?)))
+        .effect(Effect::Change)
+        .with("text-scale", "scale: number", "Sets how large text is: 1 is the usual size, 1.15 large and 1.3 larger.", |a| Ok(Msg::TextScale(a.number(0)? as f32)))
+        .effect(Effect::Change)
+        .with("reduce-motion", "reduce: bool", "Has things move less, or as usual.", |a| Ok(Msg::ReduceMotion(a.flag(0)?)))
+        .effect(Effect::Change)
+        .with("wallpaper", "path: image", "Puts the picture at PATH on the desktop.", |a| Ok(Msg::Wallpaper(a.path(0)?)))
+        .effect(Effect::Change)
         .add("wallpaper.choose", "Chooses a picture of one's own for the desktop.", || Msg::ChoosePicture)
-        .with("volume", "LEVEL", "Sets how loud sound comes out, from 0 to 1.", |a| Ok(Msg::Volume(a.number(0)?.clamp(0.0, 1.0) as f32)))
-        .with("mute", "true|false", "Mutes the sound that comes out, or unmutes it.", |a| Ok(Msg::Mute(a.flag(0)?)))
-        .with("windows.mode", "floating|tiling|scratchpad", "Leaves windows where they are put, tiles them, or (on Neo's own desktop) keeps them on a scratchpad.", |a| Ok(Msg::WindowMode(one_of(a, 0, &Mode::ALL, Mode::id)?)))
-        .with("windows.layout", "master-stack|columns|grid|monocle", "Sets how tiled windows share the screen.", |a| Ok(Msg::WindowLayout(one_of(a, 0, &Layout::ALL, Layout::id)?)))
+        .effect(Effect::Change)
+        .with("volume", "level: number", "Sets how loud sound comes out, from 0 to 1.", |a| Ok(Msg::Volume(a.number(0)?.clamp(0.0, 1.0) as f32)))
+        .effect(Effect::Change)
+        .with("mute", "mute: bool", "Mutes the sound that comes out, or unmutes it.", |a| Ok(Msg::Mute(a.flag(0)?)))
+        .effect(Effect::Change)
+        .with("windows.mode", "mode: floating|tiling|scratchpad", "Leaves windows where they are put, tiles them, or (on Neo's own desktop) keeps them on a scratchpad.", |a| Ok(Msg::WindowMode(one_of(a, 0, &Mode::ALL, Mode::id)?)))
+        .effect(Effect::Change)
+        .with("windows.layout", "layout: master-stack|columns|grid|monocle", "Sets how tiled windows share the screen.", |a| Ok(Msg::WindowLayout(one_of(a, 0, &Layout::ALL, Layout::id)?)))
+        .effect(Effect::Change)
         .add("notification.try", "Sends a notification, to see how they look.", || Msg::TryNotification)
+        .effect(Effect::Change)
         .add("open-file", "Opens neo.toml, to change settings by hand.", || Msg::OpenSettingsFile)
-        .event("page", "page", "A page of Settings was gone to.")
-        .event("appearance-changed", "scheme, accent", "How Neo looks was changed and saved, for every app to follow.")
-        .event("wallpaper-changed", "path", "A picture was put on the desktop, or taken off Neo's own, which has no path.")
-        .event("windows-changed", "mode, layout", "How windows are laid out was changed and saved, for NeoShell to follow.")
+        .effect(Effect::Change)
+        .event("page", "page: appearance|windows|sound|network|bluetooth|trackpad|mouse|notifications|startup|updates|shortcuts|accessibility|about", "A page of Settings was gone to.")
+        .event("appearance-changed", "scheme: auto|light|dark, accent: text", "How Neo looks was changed and saved, for every app to follow.")
+        .event("wallpaper-changed", "path?: image", "A picture was put on the desktop, or taken off Neo's own, which has no path.")
+        .event("windows-changed", "mode: floating|tiling|scratchpad, layout: master-stack|columns|grid|monocle", "How windows are laid out was changed and saved, for NeoShell to follow.")
         .desktop(Msg::Desktop)
 }
 
@@ -1055,6 +1081,11 @@ impl Settings {
             Msg::ReduceMotion(r) => self.change(|a| a.reduce_motion = r),
             Msg::NotificationSeconds(n) => self.change(|a| a.notification_seconds = n),
             Msg::Preview => {}
+            Msg::Look(reply) => {
+                let a = self.desktop.appearance;
+                reply.send(json!({ "scheme": scheme_name(a.scheme), "accent": accent_name(a.accent), "radius": a.radius, "glass": a.glass.enabled, "text_scale": a.text_scale, "reduce_motion": a.reduce_motion }));
+            }
+            Msg::Showing(reply) => reply.send(json!(self.page.name().to_lowercase())),
             Msg::Desktop(m) => {
                 self.desktop.update(m);
             }
@@ -1845,12 +1876,53 @@ mod tests {
             assert!(commands.resolve(&Invocation::new(&info.name)).is_ok(), "{} runs", info.name);
         }
         let run = |name: &str, arg: &str| commands.resolve(&Invocation { name: name.into(), args: vec![arg.into()] });
-        assert!(matches!(run("settings.page", "Sound"), Ok(Msg::Page(Page::Sound))));
+        assert!(matches!(run("settings.page", "sound"), Ok(Msg::Page(Page::Sound))));
         assert!(matches!(run("settings.scheme", "dark"), Ok(Msg::Scheme(SchemePref::Dark))));
         assert!(matches!(run("settings.accent", "teal"), Ok(Msg::Accent(Accent::Teal))));
         assert!(matches!(run("settings.accent", "#3f5bc4"), Ok(Msg::Accent(Accent::Custom { .. }))));
         assert!(matches!(run("settings.windows.layout", "grid"), Ok(Msg::WindowLayout(Layout::Grid))));
         assert!(run("settings.page", "kitchen").is_err(), "a page there is not");
+    }
+
+    #[test]
+    fn a_typed_command_refuses_a_bad_argument_and_says_why() {
+        use neo_desktop::control::Invocation;
+        let commands = commands();
+        let run = |name: &str, args: Vec<serde_json::Value>| commands.resolve(&Invocation { name: name.into(), args }).err();
+        assert_eq!(run("settings.radius", vec![json!("round")]).as_deref(), Some("settings.radius's argument 1 (points) should be a number, not “round” (settings.radius POINTS)"));
+        let why = run("settings.windows.mode", vec![json!("stacked")]).unwrap();
+        assert!(why.contains("(mode)") && why.contains("floating") && why.contains("“stacked”"), "{why}");
+        assert!(run("settings.glass", vec![json!("maybe")]).unwrap().contains("(glass)"));
+        assert!(run("settings.volume", vec![]).unwrap().contains("needs a number"), "a missing argument is refused too");
+        assert!(run("settings.mute", vec![json!(true), json!(1)]).unwrap().contains("at most 1 argument"));
+        // Every command says what it does, for what a flow may run unasked.
+        for info in commands.commands() {
+            assert!(info.effect.is_some(), "{} says its effect", info.name);
+            assert!(info.params.is_some(), "{} has typed arguments", info.name);
+        }
+    }
+
+    #[test]
+    fn the_appearance_is_answered_as_it_stands() {
+        use neo_desktop::control::Invocation;
+        let mut settings = Settings::new();
+        settings.desktop.appearance = Appearance { scheme: SchemePref::Dark, accent: Accent::Teal, reduce_motion: true, ..Appearance::default() };
+        let mut h = harness(settings);
+        let (m, answer) = h.app().handle().control.with(|c| c.commands().resolve_asking(&Invocation::new("settings.appearance"))).unwrap();
+        h.app_mut().send(m);
+        let got = answer.unwrap().wait().unwrap();
+        assert_eq!((got["scheme"].clone(), got["accent"].clone(), got["reduce_motion"].clone()), (json!("dark"), json!("teal"), json!(true)), "{got}");
+        assert!(got["radius"].is_number() && got["glass"].is_boolean() && got["text_scale"].is_number(), "{got}");
+    }
+
+    #[test]
+    fn the_page_shown_is_answered() {
+        use neo_desktop::control::Invocation;
+        let mut h = harness(Settings::new());
+        show(&mut h, Msg::Page(Page::About));
+        let (m, answer) = h.app().handle().control.with(|c| c.commands().resolve_asking(&Invocation::new("settings.page.current"))).unwrap();
+        h.app_mut().send(m);
+        assert_eq!(answer.unwrap().wait(), Ok(json!("about")));
     }
 
     #[test]
